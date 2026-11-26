@@ -842,7 +842,8 @@ impl Proxy {
     /// added, asks for what the money still buys), a 403 asking for a pass presents one, a 401
     /// (the session expired) opens a new one. `Ok`: the answer, its entry marked busy until the
     /// caller is done with it. `Err`: the answer for the client.
-    #[allow(clippy::too_many_arguments)]
+    // The error is the answer for the client, returned once per request.
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     async fn send_on_session(
         &self,
         key: &str,
@@ -1288,6 +1289,7 @@ button{background:#2d4f7c;border-color:#3d6aa5}
 <h1>What leaves this device</h1>
 <div id="summary" class="card">Loading…</div>
 <h2>Spent</h2><div id="spent" class="card">Loading…</div>
+<h2>Encrypted mode</h2><div id="encrypted" class="card"></div>
 <h2>Open sessions</h2><div id="sessions" class="card"></div>
 <h2>Last requests</h2><div class="card"><table id="traffic"></table></div>
 <div class="dock">
@@ -1306,6 +1308,12 @@ async function load(){
   `The server sees your IP address unless Tor or a VPN hides it. It never sees your account or how you paid.`+
   `<br>Keyset <code>${esc(s.keyset)}</code><br>Wallet ${usd(s.wallet.paid_cents)} paid, ${usd(s.wallet.promo_cents)} promo, in ${s.wallet.vouchers} vouchers`+
   `<br>Passes this month: ${s.wallet.passes}${s.wallet.passes?' ('+Object.entries(s.wallet.pass_labels).map(([l,n])=>esc(l)+' '+n).join(', ')+')':''}. A conversation presents one when the server asks for it.`;
+ const e=s.encrypted;
+ $('encrypted').innerHTML=(e.stopped?`<span class="warn">Stopped: ${esc(e.stopped)}</span><br>`:'')+
+  `${e.attested} attestation${e.attested==1?'':'s'} verified before sending (${e.attestation_failed} refused, nothing sent), ${e.sent} sealed request${e.sent==1?'':'s'} sent.`+
+  `<br>Receipts: ${e.receipts_ok} verified, ${e.receipts_failed} failed, ${e.receipts_unchecked} unchecked, ${e.receipts_pending} being checked.`+
+  (e.last_tcb_status?` TCB ${esc(e.last_tcb_status)}, release check ${esc(e.last_release_check)}.`:'')+
+  '<br><span style="color:#888">TEE models are encrypted on this device to the attested enclave: the server sees sizes and timing, not the text or the tools.</span>';
  $('sessions').innerHTML=s.sessions.length?s.sessions.map(x=>`${x.requests} request${x.requests==1?'':'s'}, open ${x.age_seconds}s, idle ${x.idle_seconds}s`).join('<br>'):'None. Sessions close after '+s.settings.idle_close_seconds+'s without a request; change goes back to the wallet.';
  $('traffic').innerHTML=s.traffic.map(t=>`<tr><td>${new Date(t.at*1000).toLocaleTimeString()}</td><td><span class="server">server sees</span> ${esc(t.server_sees)}</td></tr>`).join('')||'<tr><td>Nothing sent yet.</td></tr>';
 }

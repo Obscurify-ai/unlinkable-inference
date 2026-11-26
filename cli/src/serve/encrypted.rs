@@ -205,6 +205,11 @@ fn anthropic_to_openai(body: &Value) -> Result<Value, String> {
     }
     for m in body["messages"].as_array().ok_or("The request has no messages.")? {
         let role = m["role"].as_str().unwrap_or("user");
+        // Claude Code puts system messages among the others: they join the system prompt.
+        if role == "system" {
+            messages.push(json!({"role": "system", "content": anthropic_text(&m["content"])?}));
+            continue;
+        }
         let Value::Array(blocks) = &m["content"] else {
             messages.push(json!({"role": role, "content": anthropic_text(&m["content"])?}));
             continue;

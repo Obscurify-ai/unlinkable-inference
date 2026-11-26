@@ -6,7 +6,7 @@
 > other chats it goes with.
 
 It does **not** claim the server cannot read a prompt (the server and the
-model see the text), and it does not hide the IP address. Anyone can hide
+model see the text), except in encrypted mode (below), and it does not hide the IP address. Anyone can hide
 that with Tor or a VPN; what nobody could hide before was the account every
 request had to carry.
 
@@ -98,6 +98,26 @@ use Tor or a VPN, or at least withdraw from a different network.
   account balance is untouched.
 - **Abuse controls**. The server cannot ban a person in this mode, only refuse
   a session.
+
+## Encrypted mode
+
+With a TEE model (`"e2ee": true`), the proxy encrypts each request on the device to a key the
+model gateway holds inside an Intel TDX enclave, after checking that enclave's attestation
+against a fresh nonce, and checks each reply's signed receipt afterwards. Tools, tool calls and
+results travel inside the encrypted text. The server then reads no prompt, reply or tool; it
+still sees the model, how many messages there are and their roles, the encrypted sizes, the
+output limit, timing and token counts, which say something about a conversation's shape (and,
+with the session, link its turns, as for every chat). What it does not protect:
+
+- **The enclave and its attestation.** Trust moves to Intel's TDX and the measured gateway
+  code; a hardware break, or an approved release that leaks, defeats it. The release check
+  needs a Base RPC; without one it stays unchecked and the rest still must pass.
+- **Tools.** They run on the user's machine, outside the enclave, with whatever they reach.
+- **Ordinary models in the same agent.** A request naming a model without `"e2ee"` goes out
+  the ordinary way, readable; agents with a separate small model (Claude Code) must point it at
+  the TEE model too.
+- **A failed receipt is found after the reply.** It stops encrypted mode for the rest of the
+  run, but the reply it covers was already read.
 
 ## Passes show their label
 

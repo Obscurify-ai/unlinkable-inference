@@ -756,8 +756,9 @@ async fn the_customer_just_uses_their_key_and_the_server_never_sees_it_with_a_ch
                 "the account key only moves money and fetches passes: {r}"
             );
         }
+        // Chats go with a session secret; the model list (checked for encrypted models) with none.
         if r["path"].as_str().unwrap().starts_with("/v1/") {
-            assert_eq!(r["credential"], "session", "{r}");
+            assert!(r["credential"] == "session" || (r["path"] == "/v1/models" && r["credential"] == "none"), "{r}");
         }
     }
 }

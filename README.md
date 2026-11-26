@@ -4,7 +4,8 @@
 
 Use AI models without the server being able to tell which account or payment
 a chat came from, or which other chats it goes with. The server still reads
-the prompt, and sees your IP address unless you hide it with Tor or a VPN.
+the prompt (unless you pick an encrypted TEE model: [Encrypted mode](#encrypted-mode-tee-models)),
+and sees your IP address unless you hide it with Tor or a VPN.
 [THREAT_MODEL.md](THREAT_MODEL.md) says exactly what is and is not protected;
 [SPEC.md](SPEC.md) has the wire format.
 
@@ -173,6 +174,66 @@ Chats go out with a session secret instead and are charged exactly their tokens,
 request. To hide your IP address too, run the proxy behind Tor or a VPN
 (`HTTPS_PROXY` / `ALL_PROXY` are honoured).
 
+## Encrypted mode (TEE models)
+
+Models listed with `"e2ee": true` in `/v1/models` (`tee/…`) run behind a gateway in an Intel
+TDX enclave. Name one and the proxy never forwards your request as it came. For each request it
+
+1. asks the gateway for an attestation bound to a fresh nonce and checks it on this machine
+   ([`obscurify-tee-verify`](https://github.com/Obscurify-ai/tee-verify): nonce binding,
+   Intel's DCAP chain, the measured gateway code, its release on Base). Nothing is sent unless
+   every check passes (the release lookup may be unchecked, e.g. with `--tee-base-rpc off`);
+2. writes the tool list, the model's earlier calls and their results into the message text
+   (one random tag per conversation, so text quoted from a file can't become a call), since an
+   encrypted request carries only `{role, content}` messages;
+3. encrypts every message to the attested key with a fresh key pair (secp256k1 ECDH,
+   HKDF-SHA256, AES-256-GCM), refuses to send any body that isn't wholly sealed, and sends it
+   with the conversation's session secret;
+4. decrypts the reply as it streams and hands the agent ordinary tool calls: OpenAI
+   `tool_calls` (`finish_reason: tool_calls`), or Anthropic `tool_use` blocks with
+   `input_json_delta` (`stop_reason: tool_use`), streamed or whole;
+5. fetches the reply's signed receipt and checks it against the exact bytes sent and received.
+   A receipt that fails a check stops encrypted mode until the proxy restarts; one that can't
+   be fetched or checked (the network, Intel's collateral) is counted unchecked.
+
+| | Obscurify's server sees |
+|---|---|
+| Prompts, replies, system prompt, tool definitions, tool calls and results | no (encrypted to the enclave) |
+| Which account the session belongs to | no (a session secret, as for every chat here) |
+| The model, the number of messages and their roles, encrypted sizes, the output limit, timing, token counts | yes |
+| Your IP address | unless you hide it |
+
+Tools run on your machine, outside the enclave, as they always do; the enclave only runs the
+model gateway, and the model's host runs in a TEE too (the gateway checks its attestation
+before forwarding, and the receipt records it). The account key goes with no attestation,
+chat or receipt request. Agents need no change: Claude Code, OpenCode, pi and anything that
+speaks OpenAI chat completions or Anthropic Messages with tools.
+
+```sh
+M=tee/glm-5.3-flash
+ANTHROPIC_BASE_URL=http://127.0.0.1:8899 ANTHROPIC_AUTH_TOKEN=sk-obs1_… ANTHROPIC_MODEL=$M \
+ANTHROPIC_DEFAULT_HAIKU_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_OPUS_MODEL=$M \
+CLAUDE_CODE_SUBAGENT_MODEL=$M claude
+```
+
+Set every one of those: Claude Code sends its background requests (titles, summaries) to the
+small model, and a request naming an ordinary model goes out the ordinary way, readable by the
+server. Encrypted mode needs the proxy as the base URL: with the `apiKeyHelper` setup above,
+Claude Code talks to the server directly and nothing is encrypted.
+
+Limits: text only (images and files are refused); `/v1/chat/completions` and `/v1/messages`
+only (`/v1/responses`, and so Codex, which now speaks only that, is refused for TEE models
+rather than sent in plain text); `/v1/messages/count_tokens` is answered on this machine with
+an estimate. A private session must state its output limit in the sealed body: the client's
+`max_tokens`, 8192 if it sends none, at most 32000 (less on pricey models: the server's answer
+says how much, and the proxy asks again with that). Thinking reaches OpenAI clients as
+`reasoning_content`; Anthropic clients get pings while the model thinks, not the thinking.
+The checks fetch Intel's collateral through the server's PCCS relay (`/tee/pccs`) and look the
+release up on a Base RPC (`--tee-base-rpc`, default `https://mainnet.base.org`): those
+requests carry no credential and aren't on the traffic page. `/_unlinkable/status` has the
+counts under `encrypted` (attestations verified and refused, sealed requests sent, receipts
+verified, failed and unchecked, why encrypted mode stopped), never content.
+
 ## Verify it yourself
 
 1. Open `/_unlinkable`, or run with `--show-traffic`: requests carry a
@@ -192,3 +253,10 @@ request. To hide your IP address too, run the proxy behind Tor or a VPN
 withdraw, open, stream (OpenAI and Anthropic), close, change, pinning, retries
 after lost answers, spent vouchers; then it reads the server's whole database
 and checks nothing links.
+
+`cli/tests/encrypted.rs` runs encrypted mode against a real Obscurify server with the real
+TEE gateway (`UNLINKABLE_E2E_TEE_BASE=http://127.0.0.1:8251`; skipped without it): OpenAI and
+Anthropic tool loops through a recording reverse proxy, checking that no prompt word, tool
+name or tool result ever left in plain text (nor reached the server's database or log), that
+the account key went with no attestation, chat or receipt, that a swapped encryption key
+means nothing is sent, and that every receipt verifies.

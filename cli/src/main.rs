@@ -12,8 +12,30 @@ use unlinkable_inference_cli::{connect, dollars, lock_wallet, Options};
 ///
 /// Requests are paid from a wallet of blind-signed vouchers on this device,
 /// one session per conversation, with a session secret instead of your API
-/// key. The server still reads each prompt, and sees your IP address unless
-/// you hide it yourself (Tor, a VPN).
+/// key. The server still reads each prompt (except with encrypted models,
+/// below), and sees your IP address unless you hide it yourself (Tor, a VPN).
+///
+/// Encrypted mode: name a TEE model ("e2ee": true in /v1/models, tee/...) and
+/// the proxy encrypts each request on this machine to a key held inside the
+/// model gateway's Intel TDX enclave, after checking the enclave's attestation
+/// against a fresh nonce (nothing is sent unless every check passes), and
+/// checks the signed receipt of every reply (one that fails stops encrypted
+/// mode until the proxy restarts). Tools work: the tool list, the model's
+/// calls and their results travel inside the encrypted text, and the proxy
+/// turns them back into ordinary tool calls (OpenAI tool_calls, Anthropic
+/// tool_use) for the agent, unchanged. On /v1/chat/completions and
+/// /v1/messages only; other endpoints refuse TEE models.
+///   Hidden from Obscurify's server: prompts, replies, tool definitions, tool
+///   calls and results, and which account the session belongs to.
+///   Seen by it: the model, the number of messages and their roles, the
+///   encrypted sizes, the output limit, timing and token counts.
+///   Tools run on this machine, outside the enclave; the model's host runs in
+///   a TEE too (the gateway checks its attestation; the receipt records it).
+///   Text only: images and files are refused. With Claude Code, point every
+///   model variable (ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_HAIKU_MODEL, ...SONNET,
+///   ...OPUS, CLAUDE_CODE_SUBAGENT_MODEL) at the TEE model: a request naming an
+///   ordinary model is sent the ordinary way, readable by the server.
+///   Counts (no content): /_unlinkable/status, "encrypted".
 ///
 /// Quick start (the key is your usual Obscurify key; it only ever moves
 /// money into the wallet and is never sent with a chat):
