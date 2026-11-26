@@ -299,7 +299,13 @@ impl Proxy {
                 Err(_) => {}
             }
         }
-        Ok(cat.as_ref().is_some_and(|c| c.e2ee.contains(model)))
+        let Some(c) = cat.as_ref() else { return Ok(false) };
+        // An id that looks like a TEE model but isn't listed (a typo, a `:thinking` twin that
+        // doesn't exist) would go out readable: refused instead.
+        if model.starts_with("tee/") && !c.ids.contains(model) {
+            return Err(format!("{model} isn't a model the server lists, so it can't be sent encrypted; nothing was sent"));
+        }
+        Ok(c.e2ee.contains(model))
     }
 
     async fn has_thinking_twin(&self, model: &str) -> bool {

@@ -1183,7 +1183,7 @@ async fn handle(State(proxy): State<Arc<Proxy>>, req: Request) -> Response {
             match proxy.is_e2ee(model).await {
                 Ok(true) => return encrypted::handle(proxy.clone(), route, &path, &parts.headers, json).await,
                 Ok(false) => {}
-                Err(e) => return text(StatusCode::BAD_GATEWAY, &e),
+                Err(e) => return text(StatusCode::BAD_REQUEST, &e),
             }
         }
     }

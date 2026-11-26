@@ -210,7 +210,7 @@ chat or receipt request. Agents need no change: Claude Code, OpenCode, pi and an
 speaks OpenAI chat completions or Anthropic Messages with tools.
 
 ```sh
-M=tee/glm-5.3-flash
+M=tee/gemma-4-31b-it
 ANTHROPIC_BASE_URL=http://127.0.0.1:8899 ANTHROPIC_AUTH_TOKEN=sk-obs1_… ANTHROPIC_MODEL=$M \
 ANTHROPIC_DEFAULT_HAIKU_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_OPUS_MODEL=$M \
 CLAUDE_CODE_SUBAGENT_MODEL=$M claude
@@ -224,7 +224,9 @@ Claude Code talks to the server directly and nothing is encrypted.
 How reliably tools get called depends on how well the model follows the text format: one that
 falls back on its own format gets an `invalid_tool_call` whose result tells it the right tag,
 and usually gets it right the next turn, but some (small ones especially) also announce a step
-and stop. Try a few TEE models with your agent.
+and stop. In our runs of Claude Code, `tee/gemma-4-31b-it` called its tools right every time;
+`tee/glm-5.3-flash` finished the task about half the time. Try a few with your agent. A `tee/`
+id the server doesn't list is refused rather than sent readable.
 
 Limits: text only (images and files are refused); `/v1/chat/completions` and `/v1/messages`
 only (`/v1/responses`, and so Codex, which now speaks only that, is refused for TEE models

@@ -578,6 +578,14 @@ async fn whole_replies_and_other_endpoints() {
             .unwrap();
         assert_eq!(resp.status(), 400, "{path}");
     }
+    // A TEE-looking id the server doesn't list (a typo) is refused, not sent readable.
+    let resp = http
+        .post(format!("{}/v1/chat/completions", run.proxy))
+        .json(&json!({"model": format!("{}:thinking", model()), "messages": [{"role": "user", "content": marker}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
     // Images can't be sealed as text: refused before anything is sent.
     let resp = http
         .post(format!("{}/v1/messages", run.proxy))
