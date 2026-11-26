@@ -296,7 +296,9 @@ async fn a_chat_cannot_be_tied_to_the_account_that_paid_for_it() {
     let sessions = db["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 4);
     for s in sessions {
-        let keys: Vec<&String> = s.as_object().unwrap().keys().collect();
+        // Sorted: with the TEE verifier in the build, serde_json keeps insertion order.
+        let mut keys: Vec<&String> = s.as_object().unwrap().keys().collect();
+        keys.sort();
         assert_eq!(
             keys,
             ["balance_usd", "closed_at", "family", "funded_millicents", "labels", "opened_at", "secret_hash", "spent_nano"],

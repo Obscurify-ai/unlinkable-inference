@@ -11,6 +11,8 @@ repository = "https://github.com/Obscurify-ai/unlinkable-inference"
 [workspace.dependencies]
 unlinkable-inference = { version = "0.4.0", path = "lib", default-features = false }
 unlinkable-inference-reference-server = { path = "reference-server" }
+# Encrypted mode (TEE): attestation and receipt checks, the end-to-end codec, tools as text.
+obscurify-tee-verify = { path = "../obscurify-tee-verify" }
 anyhow = "1"
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 async-trait = "0.1"

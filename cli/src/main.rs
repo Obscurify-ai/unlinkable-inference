@@ -72,6 +72,10 @@ struct ServeArgs {
     /// Top up by this many dollars (1, 5, 20, 50 or 100)
     #[arg(long, default_value_t = 5)]
     refill: u32,
+    /// Encrypted mode: the Base RPC the TEE gateway's release is looked up on ("off": not
+    /// looked up; the release check then stays unchecked, the other checks still run)
+    #[arg(long, env = "UNLINKABLE_TEE_BASE_RPC", default_value = obscurify_tee_verify::BASE_RPC_URL)]
+    tee_base_rpc: String,
 }
 
 #[derive(Subcommand)]
@@ -332,6 +336,7 @@ async fn start(
         mut api_key,
         keep,
         refill,
+        tee_base_rpc,
     } = args;
     let lock = lock_wallet(opts)?;
     let listener = tokio::net::TcpListener::bind(&listen).await?;
@@ -369,6 +374,7 @@ async fn start(
         refill_cents: refill as i64 * 100,
         keep_passes: 10,
         account_key_prefix: "sk-obs1_".into(),
+        tee_base_rpc: (tee_base_rpc != "off").then_some(tee_base_rpc),
         ..Settings::default()
     };
     eprintln!(

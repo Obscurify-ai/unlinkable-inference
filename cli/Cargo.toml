@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 unlinkable-inference = { workspace = true, features = ["net"] }
 anyhow.workspace = true
+obscurify-tee-verify.workspace = true
 axum.workspace = true
 bytes.workspace = true
 clap.workspace = true
@@ -31,3 +32,5 @@ tracing-subscriber.workspace = true
 unlinkable-inference = { workspace = true, features = ["server"] }
 unlinkable-inference-reference-server.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
+base64.workspace = true
+hex.workspace = true

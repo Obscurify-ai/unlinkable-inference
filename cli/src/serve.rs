@@ -25,6 +25,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unlinkable_inference::net::{Client, Observed, Request as Inner, Session};
 use unlinkable_inference::{Family, Voucher, Wallet};
 
+mod encrypted;
+pub use encrypted::assert_sealed;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// A new session for each conversation (system prompt + first user message)
@@ -75,6 +78,9 @@ pub struct Settings {
     pub fund_now: bool,
     /// Client keys starting with this are taken to be the account's key
     pub account_key_prefix: String,
+    /// Encrypted mode: the Base RPC the gateway's release is looked up on (`None`: not looked
+    /// up, the release check stays unchecked).
+    pub tee_base_rpc: Option<String>,
 }
 
 impl Default for Settings {
@@ -93,6 +99,7 @@ impl Default for Settings {
             wait_secs: WAIT_SECS,
             fund_now: true,
             account_key_prefix: "sk-obs1_".into(),
+            tee_base_rpc: Some(obscurify_tee_verify::BASE_RPC_URL.to_string()),
         }
     }
 }
@@ -181,6 +188,8 @@ pub struct Proxy {
     offered: tokio::sync::Mutex<Option<(unlinkable_inference::protocol::PassAllowance, std::time::Instant)>>,
     /// The helper session's last seen balance (see [`Proxy::helper_secret`])
     helper_balance: Mutex<String>,
+    /// Encrypted mode (TEE models): the model list, tool tags, counts
+    encrypted: encrypted::Encrypted,
 }
 
 /// The session handed out by `/_unlinkable/key` for agents that talk to the
@@ -330,6 +339,7 @@ impl Proxy {
             // Without a key at start there is no start-up contact to wait for.
             started: std::sync::atomic::AtomicBool::new(settings.account_key.is_none()),
             helper_balance: Mutex::new(String::new()),
+            encrypted: Default::default(),
             settings,
             opts,
         })
@@ -811,44 +821,73 @@ impl Proxy {
         let has_thread = json_body["thread"]["rev"].is_string();
         let body = without_client_ids(body, &json_body);
 
+        if let Some(at) = self.still_held(&key) {
+            return refilling(at);
+        }
+        let (entry, response) = match self.send_on_session(&key, method, path, &passed, &body, true, has_thread).await {
+            Ok(sent) => sent,
+            Err(refused) => return refused,
+        };
+        if let Some(rev) = response.header("x-obscurify-thread") {
+            self.threads
+                .lock()
+                .unwrap()
+                .insert(rev.to_string(), key.clone());
+        }
+        pass_through_tracked(response, entry)
+    }
+
+    /// Send one request on conversation `key`'s session, opening it if need be: a 402 tops the
+    /// session up from the wallet and sends it again (with `may_rest`, once nothing more can be
+    /// added, asks for what the money still buys), a 403 asking for a pass presents one, a 401
+    /// (the session expired) opens a new one. `Ok`: the answer, its entry marked busy until the
+    /// caller is done with it. `Err`: the answer for the client.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_on_session(
+        &self,
+        key: &str,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        may_rest: bool,
+        has_thread: bool,
+    ) -> std::result::Result<(Arc<Entry>, unlinkable_inference::net::Response), Response> {
         let mut reopened = false;
         let mut topups = 0;
         let mut rest = false;
         let mut presented = 0;
         let mut none: Vec<String> = Vec::new();
-        if let Some(at) = self.still_held(&key) {
-            return refilling(at);
-        }
         loop {
-            let entry = match self.entry(&key).await {
+            let entry = match self.entry(key).await {
                 Ok(e) => e,
                 Err(e) => {
                     if let Some(Refilling(at)) = e.downcast_ref::<Refilling>() {
-                        return self.hold(&key, *at);
+                        return Err(self.hold(key, *at));
                     }
-                    return text(StatusCode::PAYMENT_REQUIRED, &format!("{e:#}"));
+                    return Err(text(StatusCode::PAYMENT_REQUIRED, &format!("{e:#}")));
                 }
             };
             entry.busy.fetch_add(1, Ordering::SeqCst);
-            let mut sent = passed.clone();
+            let mut sent = headers.to_vec();
             if rest {
                 sent.push((unlinkable_inference::protocol::REST_HEADER.to_string(), "1".to_string()));
             }
-            let result = self.send(&entry, method, path, &sent, &body).await;
+            let result = self.send(&entry, method, path, &sent, body).await;
             entry.last_used.store(now(), Ordering::SeqCst);
             entry.requests.fetch_add(1, Ordering::SeqCst);
             let response = match result {
                 Ok(r) => r,
                 Err(e) => {
                     entry.busy.fetch_sub(1, Ordering::SeqCst);
-                    return text(StatusCode::BAD_GATEWAY, &format!("{e:#}"));
+                    return Err(text(StatusCode::BAD_GATEWAY, &format!("{e:#}")));
                 }
             };
             match response.status {
                 402 if topups < 5 => {
                     if let Some(at) = self.held_back() {
                         entry.busy.fetch_sub(1, Ordering::SeqCst);
-                        return self.hold(&key, at);
+                        return Err(self.hold(key, at));
                     }
                     // Out of money for this request: add more from the wallet
                     // (the top-up links only to this session) and try again.
@@ -868,18 +907,18 @@ impl Proxy {
                             self.client.topup(&mut wallet, &entry.session, cents).await
                         }
                         Err(e) => match self.wait() {
-                            Some(at) => return self.hold(&key, at),
+                            Some(at) => return Err(self.hold(key, at)),
                             None => Err(e),
                         },
                         ok => ok,
                     };
                     // Nothing more to add: the reply gets what the session's money still buys.
                     if let Err(e) = result {
-                        if rest {
-                            return text(
+                        if rest || !may_rest {
+                            return Err(text(
                                 StatusCode::PAYMENT_REQUIRED,
                                 &format!("The session ran out and the wallet could not top it up: {e:#}"),
-                            );
+                            ));
                         }
                         rest = true;
                     }
@@ -899,7 +938,7 @@ impl Proxy {
                         Ok(false) => {}
                         Err(at) => {
                             entry.busy.fetch_sub(1, Ordering::SeqCst);
-                            return self.hold(&key, at);
+                            return Err(self.hold(key, at));
                         }
                     }
                     if !none.contains(&label) {
@@ -912,19 +951,12 @@ impl Proxy {
                     // The session expired: close it for its change, start a new one.
                     entry.busy.fetch_sub(1, Ordering::SeqCst);
                     reopened = true;
-                    self.retire_entry(&key).await;
+                    self.retire_entry(key).await;
                     continue;
                 }
                 _ => {}
             }
-            if let Some(rev) = response.header("x-obscurify-thread") {
-                self.threads
-                    .lock()
-                    .unwrap()
-                    .insert(rev.to_string(), key.clone());
-            }
-            let out = pass_through_tracked(response, entry.clone());
-            return out;
+            return Ok((entry, response));
         }
     }
 
@@ -975,6 +1007,7 @@ impl Proxy {
                 "idle_close_seconds": self.settings.idle_close.as_secs(),
             },
             "sessions": sessions,
+            "encrypted": self.encrypted.status(),
             "traffic": traffic,
         })
     }
@@ -1141,6 +1174,17 @@ async fn handle(State(proxy): State<Arc<Proxy>>, req: Request) -> Response {
     };
     if !api {
         return text(StatusCode::NOT_FOUND, "not an API path this proxy forwards");
+    }
+    // A TEE model is never forwarded as it came: encrypted mode, or nothing.
+    if method == "POST" {
+        let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        if let Some(model) = json["model"].as_str() {
+            match proxy.is_e2ee(model).await {
+                Ok(true) => return encrypted::handle(proxy.clone(), route, &path, &parts.headers, json).await,
+                Ok(false) => {}
+                Err(e) => return text(StatusCode::BAD_GATEWAY, &e),
+            }
+        }
     }
     proxy.forward(&method, &path, parts.headers, body).await
 }
