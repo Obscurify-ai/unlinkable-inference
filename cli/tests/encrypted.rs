@@ -139,6 +139,7 @@ struct Recorder {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
     tamper: Arc<AtomicBool>,
+    forge_receipts: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -147,6 +148,7 @@ struct RecorderState {
     http: reqwest::Client,
     seen: Arc<Mutex<Vec<Seen>>>,
     tamper: Arc<AtomicBool>,
+    forge_receipts: Arc<AtomicBool>,
 }
 
 async fn relay(State(st): State<RecorderState>, req: Request) -> Response {
@@ -180,23 +182,32 @@ async fn relay(State(st): State<RecorderState>, req: Request) -> Response {
         }
         return r.body(Body::from(doc.to_string())).unwrap();
     }
+    if st.forge_receipts.load(Ordering::SeqCst) && uri.starts_with("/v1/tee/receipts/") && resp.status() == 200 {
+        // A server claiming another reply was served: the signature no longer matches.
+        let mut doc: Value = resp.json().await.unwrap();
+        let receipt = if doc["receipt"].is_object() { &mut doc["receipt"] } else { &mut doc };
+        receipt["served_at"] = json!(receipt["served_at"].as_u64().unwrap_or(0) + 1);
+        return r.body(Body::from(doc.to_string())).unwrap();
+    }
     r.body(Body::from_stream(resp.bytes_stream())).unwrap()
 }
 
 async fn recorder(upstream: &str) -> Recorder {
     let seen: Arc<Mutex<Vec<Seen>>> = Default::default();
     let tamper: Arc<AtomicBool> = Default::default();
+    let forge_receipts: Arc<AtomicBool> = Default::default();
     let st = RecorderState {
         upstream: upstream.to_string(),
         http: reqwest::Client::builder().no_proxy().build().unwrap(),
         seen: seen.clone(),
         tamper: tamper.clone(),
+        forge_receipts: forge_receipts.clone(),
     };
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let app = axum::Router::new().fallback(relay).with_state(st);
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    Recorder { url, seen, tamper }
+    Recorder { url, seen, tamper, forge_receipts }
 }
 
 impl Recorder {
@@ -214,9 +225,18 @@ struct Run {
     _proxy: Arc<Proxy>,
 }
 
-/// A wallet with $1 from the account, and the proxy (holding the account key, as a customer's
-/// does) in front of the recorder. No contact with the account is due during a test.
-async fn start() -> Option<Run> {
+/// How the proxy has the account key.
+#[derive(Clone, Copy, PartialEq)]
+enum Key {
+    /// Given at start (OBSCURIFY_API_KEY): it makes its start-up contact with it.
+    AtStart,
+    /// Learnt from the first request a client sends with it: no contact is due for an hour.
+    Learnt,
+}
+
+/// A wallet with $1 from the account, and the proxy in front of the recorder. No contact with
+/// the account is due during a test, other than the start-up one (`Key::AtStart`).
+async fn start(key_held: Key) -> Option<Run> {
     let Some(base) = base() else {
         eprintln!("UNLINKABLE_E2E_TEE_BASE is not set: skipping the encrypted-mode tests");
         return None;
@@ -235,9 +255,10 @@ async fn start() -> Option<Run> {
     let before = rec.seen().len();
     let settings = Settings {
         funding_cents: 10,
-        account_key: Some(key.clone()),
+        account_key: (key_held == Key::AtStart).then(|| key.clone()),
         keep_cents: 1,
         contact_secs: (36_000, 72_000),
+        wait_secs: (3600, 3600),
         ..Settings::default()
     };
     let proxy = Proxy::new(client, wallet, settings, opts.clone());
@@ -253,9 +274,11 @@ impl Run {
         reqwest::get(format!("{}/_unlinkable/status", self.proxy)).await.unwrap().json().await.unwrap()
     }
 
-    /// What the server could read never includes any of `secrets`, and the account key never
-    /// went with an attestation, a chat or a receipt request, nor with anything once chats began.
-    fn assert_server_never_saw(&self, secrets: &[&str]) {
+    /// What the server could read never includes any of `secrets`; the account key went with
+    /// nothing after the withdrawal but the account's own `/u/` requests at start-up (none at
+    /// all when `learnt`), never with an attestation, a chat or a receipt, and with nothing once
+    /// chats began.
+    fn assert_server_never_saw(&self, secrets: &[&str], key_held: Key) {
         let seen = self.rec.seen();
         let first_tee = seen.iter().position(|s| s.uri.starts_with("/v1/tee/")).expect("an attestation was fetched");
         for (i, s) in seen.iter().enumerate() {
@@ -263,8 +286,8 @@ impl Run {
                 assert!(!s.contains(secret), "{secret:?} left the device in plain text: {} {}", s.method, s.uri);
             }
             let tee = s.uri.starts_with("/v1/tee/") || s.uri.starts_with("/v1/chat/") || s.uri.starts_with("/v1/messages");
-            if tee || i >= first_tee {
-                assert!(!s.contains(&self.key), "the account key went with {} {}", s.method, s.uri);
+            if i >= self.before && (tee || i >= first_tee || key_held == Key::Learnt || !s.uri.starts_with("/u/")) {
+                assert!(!s.contains(&self.key), "the account key went with {} {} (request {i})", s.method, s.uri);
             }
             if tee {
                 let auth = s.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -276,7 +299,6 @@ impl Run {
             unlinkable_inference_cli::serve::assert_sealed(std::str::from_utf8(&s.body).unwrap()).unwrap();
         }
         assert!(seen.iter().all(|s| !s.uri.starts_with("/v1/messages")), "an Anthropic request was forwarded as it came");
-        let _ = self.before;
     }
 
     /// Every reply's receipt checked out (waits for the checks still running).
@@ -388,7 +410,8 @@ fn openai_tools() -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_openai_agent_runs_a_tool_loop_and_the_server_sees_none_of_it() {
-    let Some(run) = start().await else { return };
+    // The key only from the agent's own requests: after the withdrawal it goes nowhere at all.
+    let Some(run) = start(Key::Learnt).await else { return };
     let http = reqwest::Client::new();
     let marker = format!("Heron{}", rand_hex(6));
     let name = format!("zebra{}", rand_hex(4));
@@ -409,7 +432,7 @@ async fn an_openai_agent_runs_a_tool_loop_and_the_server_sees_none_of_it() {
             .await
             .unwrap();
         first = read_openai(resp).await;
-        if !first.calls.is_empty() {
+        if first.calls.first().is_some_and(|c| c.1 == "lookup_code") {
             break;
         }
     }
@@ -439,14 +462,14 @@ async fn an_openai_agent_runs_a_tool_loop_and_the_server_sees_none_of_it() {
     let st = run.status().await;
     assert_eq!(st["sessions"].as_array().unwrap().len(), 1, "{st}");
     assert!(st["encrypted"]["attested"].as_u64().unwrap() >= 2);
-    run.assert_server_never_saw(&[&marker, &name, &code, "lookup_code", "code word", LOOKUP_DESCRIPTION]);
+    run.assert_server_never_saw(&[&marker, &name, &code, "lookup_code", "code word", LOOKUP_DESCRIPTION], Key::Learnt);
     run.assert_receipts_verified(2).await;
     assert_server_kept_none_of(&[&marker, &name, &code]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn claude_codes_api_runs_a_tool_loop_encrypted() {
-    let Some(run) = start().await else { return };
+    let Some(run) = start(Key::AtStart).await else { return };
     let http = reqwest::Client::new();
     let marker = format!("Osprey{}", rand_hex(6));
     let name = format!("walrus{}", rand_hex(4));
@@ -480,7 +503,7 @@ async fn claude_codes_api_runs_a_tool_loop_encrypted() {
     let mut first = AnthropicReply::default();
     for _ in 0..3 {
         first = read_anthropic(send(json!([user])).await.unwrap()).await;
-        if !first.uses.is_empty() {
+        if first.uses.first().is_some_and(|u| u.1 == "lookup_code") {
             break;
         }
     }
@@ -504,14 +527,14 @@ async fn claude_codes_api_runs_a_tool_loop_encrypted() {
 
     let st = run.status().await;
     assert_eq!(st["sessions"].as_array().unwrap().len(), 1, "{st}");
-    run.assert_server_never_saw(&[&marker, &name, &code, "lookup_code", "code word", "device-1234", LOOKUP_DESCRIPTION]);
+    run.assert_server_never_saw(&[&marker, &name, &code, "lookup_code", "code word", "device-1234", LOOKUP_DESCRIPTION], Key::AtStart);
     run.assert_receipts_verified(2).await;
     assert_server_kept_none_of(&[&marker, &name, &code]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whole_replies_and_other_endpoints() {
-    let Some(run) = start().await else { return };
+    let Some(run) = start(Key::AtStart).await else { return };
     let http = reqwest::Client::new();
     let marker = format!("Plover{}", rand_hex(6));
 
@@ -567,13 +590,13 @@ async fn whole_replies_and_other_endpoints() {
     assert_eq!(resp.status(), 400);
     let seen = run.rec.seen();
     assert!(seen.iter().all(|s| !s.uri.starts_with("/v1/responses") && !s.uri.starts_with("/v1/completions")));
-    run.assert_server_never_saw(&[&marker]);
+    run.assert_server_never_saw(&[&marker], Key::AtStart);
     run.assert_receipts_verified(2).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_swapped_encryption_key_means_nothing_is_sent() {
-    let Some(run) = start().await else { return };
+    let Some(run) = start(Key::AtStart).await else { return };
     run.rec.tamper.store(true, Ordering::SeqCst);
     let marker = format!("Avocet{}", rand_hex(6));
     let http = reqwest::Client::new();
@@ -593,7 +616,7 @@ async fn a_swapped_encryption_key_means_nothing_is_sent() {
     let e = run.status().await["encrypted"].clone();
     assert_eq!(e["attestation_failed"], 2, "{e}");
     assert_eq!(e["sent"], 0, "{e}");
-    run.assert_server_never_saw(&[&marker]);
+    run.assert_server_never_saw(&[&marker], Key::AtStart);
 
     // With the real key again, it works.
     run.rec.tamper.store(false, Ordering::SeqCst);
@@ -605,4 +628,47 @@ async fn a_swapped_encryption_key_means_nothing_is_sent() {
         .unwrap();
     assert_eq!(read_openai(resp).await.finish, "stop");
     run.assert_receipts_verified(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_that_does_not_verify_stops_encrypted_mode() {
+    let Some(run) = start(Key::AtStart).await else { return };
+    run.rec.forge_receipts.store(true, Ordering::SeqCst);
+    let http = reqwest::Client::new();
+    let ask = || {
+        http.post(format!("{}/v1/chat/completions", run.proxy))
+            .json(&json!({"model": model(), "stream": true, "max_tokens": 500, "messages": [{"role": "user", "content": "Say ok."}]}))
+            .send()
+    };
+    // The reply itself arrives; its receipt, checked afterwards, doesn't match it.
+    assert_eq!(read_openai(ask().await.unwrap()).await.finish, "stop");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let e = loop {
+        let e = run.status().await["encrypted"].clone();
+        if e["receipts_pending"] == 0 && e["receipts_failed"] == 1 {
+            break e;
+        }
+        assert!(Instant::now() < deadline, "the forged receipt was not caught: {e}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    assert_eq!(e["receipts_ok"], 0, "{e}");
+    assert!(e["stopped"].as_str().unwrap().contains("signature"), "{e}");
+
+    // From now on, nothing goes out for TEE models: a clear refusal instead.
+    let posts = |seen: &[Seen]| seen.iter().filter(|s| s.method == "POST" && s.uri.starts_with("/v1/chat/")).count();
+    let before = posts(&run.rec.seen());
+    let resp = ask().await.unwrap();
+    assert_eq!(resp.status(), 400);
+    let err: Value = resp.json().await.unwrap();
+    assert!(err["error"]["message"].as_str().unwrap().contains("Encrypted mode is stopped"), "{err}");
+    let resp = http
+        .post(format!("{}/v1/messages", run.proxy))
+        .json(&json!({"model": model(), "max_tokens": 100, "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    let err: Value = resp.json().await.unwrap();
+    assert_eq!(err["type"], "error", "Anthropic's error shape: {err}");
+    assert_eq!(posts(&run.rec.seen()), before, "a request went out after the receipt failed");
 }
