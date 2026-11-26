@@ -221,6 +221,11 @@ small model, and a request naming an ordinary model goes out the ordinary way, r
 server. Encrypted mode needs the proxy as the base URL: with the `apiKeyHelper` setup above,
 Claude Code talks to the server directly and nothing is encrypted.
 
+How reliably tools get called depends on how well the model follows the text format: one that
+falls back on its own format gets an `invalid_tool_call` whose result tells it the right tag,
+and usually gets it right the next turn, but some (small ones especially) also announce a step
+and stop. Try a few TEE models with your agent.
+
 Limits: text only (images and files are refused); `/v1/chat/completions` and `/v1/messages`
 only (`/v1/responses`, and so Codex, which now speaks only that, is refused for TEE models
 rather than sent in plain text); `/v1/messages/count_tokens` is answered on this machine with

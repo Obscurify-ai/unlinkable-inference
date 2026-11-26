@@ -66,6 +66,8 @@ struct Stats {
     receipts_failed: u64,
     receipts_unchecked: u64,
     receipts_pending: u64,
+    /// Replies whose tool call came back as an API field, outside the encryption
+    plain_tool_calls: u64,
     last_release: Option<String>,
     last_tcb: Option<String>,
     last_error: Option<String>,
@@ -93,6 +95,7 @@ impl Encrypted {
             "receipts_failed": s.receipts_failed,
             "receipts_unchecked": s.receipts_unchecked,
             "receipts_pending": s.receipts_pending,
+            "plain_tool_calls": s.plain_tool_calls,
             "last_release_check": s.last_release,
             "last_tcb_status": s.last_tcb,
             "last_error": s.last_error,
@@ -818,6 +821,9 @@ impl Reply {
         let mut failure: Option<String> = None;
         let mut gone = false;
         let mut clean = false;
+        // The model fell back on its own call format and the model host read it as a call, sending
+        // it as an API field (outside the encryption): it never runs (see below).
+        let mut api_calls = false;
         'read: loop {
             let chunk = match body.next().await {
                 Some(Ok(c)) => c,
@@ -867,6 +873,9 @@ impl Reply {
                     }
                     let c = &ev["choices"][0];
                     let delta = &c["delta"];
+                    if delta["tool_calls"].as_array().is_some_and(|t| !t.is_empty()) || delta["function_call"].is_object() {
+                        api_calls = true;
+                    }
                     let mut piece = String::new();
                     if let Some(r) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).filter(|r| !r.is_empty()) {
                         piece.push_str(&out.reasoning(r));
@@ -902,7 +911,19 @@ impl Reply {
             self.proxy.encrypted.stats.lock().unwrap().receipts_unchecked += 1;
             return;
         }
-        let ending = parser.finish();
+        if api_calls {
+            tracing::warn!("an encrypted reply carried a tool call as an API field, outside the encryption; it was not run");
+            self.proxy.encrypted.stats.lock().unwrap().plain_tool_calls += 1;
+        }
+        let mut ending = parser.finish();
+        if api_calls && ending.calls.is_empty() {
+            // Told the right form, the model can try again.
+            let tag = self.tags.tag();
+            ending.calls.push(ToolCall {
+                name: obscurify_tee_verify::tooltext::INVALID_TOOL_CALL.into(),
+                arguments: json!({"error": format!("Nothing ran: tool calls must be written as <{tag}>{{\"name\": ..., \"arguments\": {{...}}}}</{tag}>, with exactly that tag and JSON inside. Write the call again in that form.")}),
+            });
+        }
         let mut tail = out.text(&ending.text);
         tail.push_str(&out.done(&ending.calls, &finish, &usage));
         let _ = send(tail).await;
