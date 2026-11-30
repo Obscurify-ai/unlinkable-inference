@@ -848,9 +848,27 @@ impl Client {
         if total == 0 {
             return Ok(0);
         }
-        let vouchers = wallet.take(family, (total + MILLICENTS_PER_CENT - 1) / MILLICENTS_PER_CENT);
-        let blanks = Blank::for_amount(&self.keyset, family, total)?;
-        self.exchange_blanks(wallet, family, vouchers, blanks).await?;
+        loop {
+            let vouchers = wallet.take(family, i64::MAX);
+            if vouchers.is_empty() {
+                break;
+            }
+            let more = wallet.vouchers().iter().any(|h| h.family == family);
+            let batch_total: i64 = vouchers.iter().map(Voucher::value_millicents).sum();
+            let blanks = match Blank::for_amount(&self.keyset, family, batch_total) {
+                Ok(b) => b,
+                Err(e) => {
+                    wallet.add(family, vouchers);
+                    wallet.save()?;
+                    return Err(e);
+                }
+            };
+            let shrunk = blanks.len() < vouchers.len();
+            self.exchange_blanks(wallet, family, vouchers, blanks).await?;
+            if !more || !shrunk {
+                break;
+            }
+        }
         Ok(total / MILLICENTS_PER_CENT)
     }
 

@@ -1738,3 +1738,111 @@ async fn a_conversation_that_waits_keeps_its_session() {
     let row = stack.backend.dump()["sessions"].as_array().unwrap().iter().find(|r| r["secret_hash"] == hash.as_str()).cloned().unwrap();
     assert!(row["closed_at"].is_null(), "still open on the server, topped up: {row}");
 }
+
+/// Many conversations open at once and then close together, leaving over 64 dust and change
+/// vouchers in the wallet. Opening the next session, topping up across >64 small vouchers, and
+/// `exchange` all stay within the server's 64-voucher limit without losing a millicent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_closed_sessions_leaving_over_sixty_four_vouchers_still_open_topup_and_exchange() {
+    let stack = start_stack().await;
+    let api_key = new_account(&stack.server, 2_000).await;
+    let opts = Options {
+        server: stack.server.clone(),
+        wallet: Some(temp_wallet()),
+        pins: Vec::new(),
+    };
+    {
+        let mut wallet = Wallet::open(opts.wallet_path()).unwrap();
+        let client = connect(&opts, &mut wallet).await.unwrap();
+        client.withdraw(&mut wallet, &api_key, 500).await.unwrap();
+    }
+
+    let (proxy, url) = start_proxy(
+        &opts,
+        Settings {
+            funding_cents: 10,
+            ..Settings::default()
+        },
+    )
+    .await;
+
+    let http = reqwest::Client::new();
+    // 12 parallel conversations each spend <1 millicent (~8 dust vouchers returned on close > 64 dust).
+    for i in 0..12 {
+        let resp = http
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth("local")
+            .json(&json!({"model": "echo", "messages": [{"role": "user", "content": format!("chat {i}")}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    proxy.close_all().await;
+
+    {
+        let wallet = Wallet::open(opts.wallet_path()).unwrap();
+        let dust = wallet.vouchers().iter().filter(|h| h.voucher.dust).count();
+        assert!(dust > 64, "expected >64 dust vouchers in wallet, got {dust}");
+    }
+
+    // Opening a new conversation through the proxy succeeds and sweeps up to 64 vouchers.
+    let resp = http
+        .post(format!("{url}/v1/chat/completions"))
+        .bearer_auth("local")
+        .json(&json!({"model": "echo", "messages": [{"role": "user", "content": "after mass close"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap_or_default());
+    proxy.close_all().await;
+
+    // Now test >64 whole-cent 1¢ vouchers: withdraw 80 × 1¢ into a fresh proxy's wallet.
+    let opts2 = Options {
+        server: stack.server.clone(),
+        wallet: Some(temp_wallet()),
+        pins: Vec::new(),
+    };
+    {
+        let mut wallet = Wallet::open(opts2.wallet_path()).unwrap();
+        let client = connect(&opts2, &mut wallet).await.unwrap();
+        for _ in 0..80 {
+            client.withdraw(&mut wallet, &api_key, 1).await.unwrap();
+        }
+        // Plus one $5 voucher: asking for $1.50 skips $5 in the first pass, hits 64 × 1¢, and
+        // swaps the 64th 1¢ for $5 so the session opens with >= $1.50 in 64 vouchers.
+        client.withdraw(&mut wallet, &api_key, 500).await.unwrap();
+    }
+    let (proxy2, url2) = start_proxy(
+        &opts2,
+        Settings {
+            funding_cents: 150,
+            ..Settings::default()
+        },
+    )
+    .await;
+    let resp = http
+        .post(format!("{url2}/v1/chat/completions"))
+        .bearer_auth("local")
+        .json(&json!({"model": "echo", "messages": [{"role": "user", "content": "y".repeat(500_000)}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap_or_default());
+    proxy2.close_all().await;
+
+    // `exchange` consolidates >64 vouchers across batches while keeping exact millicents.
+    let mut wallet = Wallet::open(opts.wallet_path()).unwrap();
+    {
+        let client = connect(&opts, &mut wallet).await.unwrap();
+        for _ in 0..70 {
+            client.withdraw(&mut wallet, &api_key, 1).await.unwrap();
+        }
+    }
+    assert!(wallet.vouchers().len() > 64, "expected >64 vouchers before exchange: {}", wallet.vouchers().len());
+    let before = wallet.balance_millicents(Family::Paid);
+    let client = connect(&opts, &mut wallet).await.unwrap();
+    client.exchange(&mut wallet, Family::Paid).await.unwrap();
+    assert_eq!(wallet.balance_millicents(Family::Paid), before);
+    assert!(wallet.vouchers().len() < 25, "consolidated into standard split: {}", wallet.vouchers().len());
+}
