@@ -103,6 +103,9 @@ pub struct Wallet {
     file: WalletFile,
 }
 
+/// The most vouchers one server request (`open`, `topup`, `exchange`) accepts.
+const MAX_SPEND_VOUCHERS: usize = 64;
+
 impl Wallet {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
@@ -238,24 +241,29 @@ impl Wallet {
         self.file.sources.retain(|_, s| !sources.contains(s));
     }
 
-    /// Take vouchers of one family worth at least `cents` (or everything
-    /// there is, if less), largest first, plus all the dust, so leftovers
-    /// below a cent are spent instead of piling up. They leave the wallet; put
-    /// them back with [`Wallet::add`] if they are not spent.
+    /// Take at most [`MAX_SPEND_VOUCHERS`] vouchers of one family worth at
+    /// least `cents` (or as much as fits, if less), largest first, filling any
+    /// room left with dust (largest first) so leftovers below a cent are spent
+    /// instead of piling up. They leave the wallet; put them back with
+    /// [`Wallet::add`] if they are not spent.
     pub fn take(&mut self, family: Family, cents: i64) -> Vec<Voucher> {
-        let dust: Vec<usize> = (0..self.file.vouchers.len())
+        let mut dust: Vec<usize> = (0..self.file.vouchers.len())
             .filter(|&i| self.file.vouchers[i].family == family && self.file.vouchers[i].voucher.dust)
             .collect();
+        dust.sort_by_key(|&i| std::cmp::Reverse(self.file.vouchers[i].voucher.denomination_cents));
         let mut mine: Vec<usize> = (0..self.file.vouchers.len())
             .filter(|&i| self.file.vouchers[i].family == family && !self.file.vouchers[i].voucher.dust)
             .collect();
         mine.sort_by_key(|&i| std::cmp::Reverse(self.file.vouchers[i].voucher.denomination_cents));
-        let mut chosen = dust;
-        // Dust always goes along, but counts for nothing towards a session's minimum on the
-        // server, so whole cents alone cover what was asked.
+        let mut chosen = Vec::new();
+        // Dust goes along in whatever room is left, and counts for nothing towards a session's
+        // minimum on the server, so whole cents alone cover what was asked.
         let mut left = cents;
         // Largest that fit first, then the smallest that covers what is left.
         for &i in &mine {
+            if chosen.len() >= MAX_SPEND_VOUCHERS {
+                break;
+            }
             let v = self.file.vouchers[i].voucher.denomination_cents;
             if left > 0 && v <= left {
                 chosen.push(i);
@@ -263,6 +271,10 @@ impl Wallet {
             }
         }
         if left > 0 {
+            let popped = (chosen.len() >= MAX_SPEND_VOUCHERS).then(|| chosen.pop()).flatten();
+            if let Some(p) = popped {
+                left = left.saturating_add(self.file.vouchers[p].voucher.denomination_cents);
+            }
             if let Some(&i) = mine
                 .iter()
                 .rev()
@@ -270,15 +282,22 @@ impl Wallet {
             {
                 chosen.push(i);
                 left = 0;
+            } else if let Some(p) = popped {
+                chosen.push(p);
+                left = left.saturating_sub(self.file.vouchers[p].voucher.denomination_cents);
             }
         }
         if left > 0 {
             for &i in &mine {
+                if chosen.len() >= MAX_SPEND_VOUCHERS {
+                    break;
+                }
                 if !chosen.contains(&i) {
                     chosen.push(i);
                 }
             }
         }
+        chosen.extend(dust.into_iter().take(MAX_SPEND_VOUCHERS - chosen.len()));
         chosen.sort_unstable_by(|a, b| b.cmp(a));
         chosen
             .into_iter()
