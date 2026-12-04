@@ -1858,8 +1858,12 @@ async fn the_wallet_tops_up_a_dollar_at_a_time() {
     let mut m = Manager::connect(&stack.server, seed, None).await.unwrap();
     m.api_key = Some(key.clone());
     m.start().await.unwrap();
-    assert_eq!(m.wallet().balance_cents(Family::Paid), 100, "one dollar moved");
-    assert_eq!(stack.backend.account_balance(&key), Some(400), "the rest stays on the account");
+    // $1 at a time, until the wallet holds what it keeps ($2): as full as one $5 move made it,
+    // so conversations don't run short and ask the account any more often.
+    assert_eq!(m.wallet().balance_cents(Family::Paid), 200, "two $1 moves");
+    assert_eq!(stack.backend.account_balance(&key), Some(300), "the rest stays on the account");
+    let withdrawals = stack.backend.dump()["requests"].as_array().unwrap().iter().filter(|r| r["path"] == "/u/withdraw").count();
+    assert_eq!(withdrawals, 2, "two withdrawals of $1, not one of $2");
 }
 
 /// An app can give the wallet's money back to the account: the wallet lists it as voucher codes

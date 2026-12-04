@@ -56,6 +56,9 @@ pub fn random_secs(min: u64, max: u64) -> u64 {
     rand::rngs::OsRng.gen_range(min..=max)
 }
 
+/// At most this many top-ups at one contact (`Policy::refill_cents` each, up to `keep_cents`).
+const MAX_WITHDRAWALS_PER_CONTACT: usize = 5;
+
 #[derive(Clone, Debug)]
 pub struct Policy {
     /// What a session starts with: little, so a small balance spreads over many conversations
@@ -630,14 +633,25 @@ impl Manager {
             let _ = self.client.restore(&mut self.wallet, Some(&key)).await;
             self.restore_previous(Some(&key)).await;
         }
-        if low(self) {
+        // `refill_cents` at a time until the wallet holds `keep_cents` again: small withdrawals
+        // (one fixed size, so they look alike), and a wallet as full as with one large one, so
+        // conversations don't run short, and ask the account, any more often.
+        let mut withdrawals = 0;
+        while low(self) && withdrawals < MAX_WITHDRAWALS_PER_CONTACT {
+            withdrawals += 1;
             let min = self.policy.min_cents.min(self.policy.refill_cents);
             match self.client.withdraw_up_to_left(&mut self.wallet, &key, self.policy.refill_cents, min).await {
-                Ok((_, left)) => {
+                Ok((got, left)) => {
                     self.refused_at = 0;
                     self.account_note = None;
                     // It gave its last cents: a conversation that runs short doesn't wait for it.
                     self.account_empty = left == Some(0);
+                    // Less than a full refill (the account's last cents, one small fixed size at a
+                    // time): the rest waits for later contacts, or the exact amount left would
+                    // move at once and could match what one session spends.
+                    if self.account_empty || got < self.policy.refill_cents {
+                        break;
+                    }
                 }
                 // Refused (402: not enough in the account). A network failure tries again next time.
                 Err(e) if matches!(e.downcast_ref::<crate::net::ApiError>(), Some(crate::net::ApiError::Server { status: 402, .. })) => {
@@ -646,8 +660,9 @@ impl Manager {
                     if let Some(crate::net::ApiError::Server { body, .. }) = e.downcast_ref::<crate::net::ApiError>() {
                         self.account_note = Some(body.error.message.clone());
                     }
+                    break;
                 }
-                Err(_) => {}
+                Err(_) => break,
             }
         }
         // Labels a session asked for: ask the account again which it gets (a plan may have changed).
