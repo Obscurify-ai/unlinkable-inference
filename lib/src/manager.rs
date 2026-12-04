@@ -111,7 +111,10 @@ impl Default for Policy {
             // A pricey model's reply ($1 held, plus its prompt) fits in what the wallet keeps, so
             // a conversation rarely has to wait for the account.
             keep_cents: 200,
-            refill_cents: 500,
+            // $1 at a time (the smallest fixed size, so withdrawals still look alike): a small
+            // account keeps most of its balance for its own API key. A $5 refill once moved a
+            // whole $5 deposit into a browser and left the key with nothing.
+            refill_cents: 100,
             min_cents: 1,
             refused_backoff_secs: 600,
             share_every_secs: 10,

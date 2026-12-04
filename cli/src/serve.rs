@@ -87,7 +87,8 @@ impl Default for Settings {
             account_key: None,
             // A pricey model's reply ($1 held, plus its prompt) fits in what the wallet keeps.
             keep_cents: 200,
-            refill_cents: 500,
+            // $1 at a time, as apps do (`Policy::default`), so all withdrawals look alike.
+            refill_cents: 100,
             keep_passes: 10,
             contact_secs: CONTACT_SECS,
             wait_secs: WAIT_SECS,

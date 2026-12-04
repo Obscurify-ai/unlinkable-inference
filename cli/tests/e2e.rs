@@ -743,7 +743,7 @@ async fn the_customer_just_uses_their_key_and_the_server_never_sees_it_with_a_ch
     let st = status(&url).await;
     assert!(st["wallet"]["paid_cents"].as_i64().unwrap() > 0, "{st}");
     assert!(st["wallet"]["passes"].as_i64().unwrap() > 0);
-    assert_eq!(stack.backend.account_balance(&key), Some(1_500), "one $5 top-up");
+    assert_eq!(stack.backend.account_balance(&key), Some(1_900), "one $1 top-up");
 
     let db = stack.backend.dump();
     for r in db["requests"].as_array().unwrap() {
@@ -1845,4 +1845,19 @@ async fn many_closed_sessions_leaving_over_sixty_four_vouchers_still_open_topup_
     client.exchange(&mut wallet, Family::Paid).await.unwrap();
     assert_eq!(wallet.balance_millicents(Family::Paid), before);
     assert!(wallet.vouchers().len() < 25, "consolidated into standard split: {}", wallet.vouchers().len());
+}
+
+/// The wallet takes $1 from the account at a time, not $5: a small account's own API key keeps
+/// most of its balance while the wallet holds enough for a reply (Obscurify contact 1284).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_wallet_tops_up_a_dollar_at_a_time() {
+    use unlinkable_inference::manager::Manager;
+    let stack = start_stack().await;
+    let key = new_account(&stack.server, 500).await;
+    let seed = unlinkable_inference::seed::account_keys("3141 5926 5358 9793").unwrap().seed;
+    let mut m = Manager::connect(&stack.server, seed, None).await.unwrap();
+    m.api_key = Some(key.clone());
+    m.start().await.unwrap();
+    assert_eq!(m.wallet().balance_cents(Family::Paid), 100, "one dollar moved");
+    assert_eq!(stack.backend.account_balance(&key), Some(400), "the rest stays on the account");
 }
