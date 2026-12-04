@@ -101,6 +101,16 @@ impl Manager {
         })
     }
 
+    /// How much the wallet keeps ahead (`Policy::keep_cents`); 0: nothing, money is taken when a
+    /// conversation needs it. Set before `start`.
+    #[wasm_bindgen(js_name = setKeepCents)]
+    pub fn set_keep_cents(&self, cents: f64) -> js_sys::Promise {
+        promise!(self, |m| {
+            m.policy.keep_cents = cents.max(0.0) as i64;
+            Ok(JsValue::TRUE)
+        })
+    }
+
     /// The wallet's money as voucher codes, for giving back to the account (`Manager::redeemable`);
     /// `null` while a call runs.
     pub fn redeemable(&self) -> JsValue {

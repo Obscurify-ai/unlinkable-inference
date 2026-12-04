@@ -1888,3 +1888,24 @@ async fn the_wallet_hands_its_money_back_as_vouchers() {
     let again = Manager::connect(&stack.server, seed, Some(&m.state())).await.unwrap();
     assert_eq!(again.redeemable(), vec![kept.clone()], "and after a restart");
 }
+
+/// A wallet that keeps nothing ahead (`keep_cents` 0, for an account whose own API key spends the
+/// balance): opening takes nothing; a conversation that needs money takes $1 then, and goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wallet_that_keeps_nothing_ahead_takes_a_dollar_when_a_chat_needs_it() {
+    use unlinkable_inference::manager::Manager;
+    let stack = start_stack().await;
+    let key = new_account(&stack.server, 500).await;
+    let seed = unlinkable_inference::seed::account_keys("1414 2135 6237 3095").unwrap().seed;
+    let mut m = Manager::connect(&stack.server, seed, None).await.unwrap();
+    m.api_key = Some(key.clone());
+    m.policy.keep_cents = 0;
+    m.start().await.unwrap();
+    assert_eq!(m.wallet().balance_cents(Family::Paid), 0, "nothing taken ahead");
+    assert_eq!(stack.backend.account_balance(&key), Some(500));
+    let s = m.session("chat").await.unwrap();
+    assert_eq!(echo(&stack.server, &s).await, 200, "the conversation went on");
+    assert_eq!(stack.backend.account_balance(&key), Some(400), "one $1 move, when it was needed");
+    m.tick().await;
+    assert_eq!(stack.backend.account_balance(&key), Some(400), "and nothing more ahead of time");
+}

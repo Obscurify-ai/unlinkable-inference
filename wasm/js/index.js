@@ -68,11 +68,14 @@ export async function kind(input) {
  *   replyHeader  a response header naming a reply the server holds for later
  *   hasFunds     unused since 0.3 (asking the account after a request ran out would tie the
  *                two together); call `moneyAdded()` when money is added in the app instead
+ *   keepCents    how much the wallet keeps ahead (default 200); 0: nothing, money is taken from
+ *                the account when a conversation needs it (seconds before it: less private)
  */
-export async function connect({ seed, apiKey, server = location.origin, storage = localStorage, name = 'unlinkable-inference', replyHeader, hasFunds, tickMs = 30000 }) {
+export async function connect({ seed, apiKey, server = location.origin, storage = localStorage, name = 'unlinkable-inference', replyHeader, hasFunds, keepCents, tickMs = 30000 }) {
     await load();
     const key = typeof apiKey === 'function' ? await apiKey() : apiKey;
     const m = await Manager.connect(server, seed, storage.getItem(name), key ?? null);
+    if (keepCents != null) await m.setKeepCents(keepCents);
     const save = () => {
         const s = m.state();
         if (s) storage.setItem(name, s);
@@ -187,6 +190,15 @@ export async function connect({ seed, apiKey, server = location.origin, storage 
         /** A reply in conversation `chat` said it cost `usd`: the balance shown while its
          *  session is open takes it off. Closing the session says exactly. */
         noteCost: (usd, { chat = 'default' } = {}) => run(m.noteCost(chat, usd)),
+        /** Give the wallet's money back to the account: see `giveBack()` below (same `redeem`). */
+        async giveBack(redeem) {
+            let codes;
+            while ((codes = m.redeemable()) === null) await new Promise((r) => setTimeout(r, 50));
+            if (!codes.length) return [];
+            const taken = await redeem(codes);
+            if (taken.length) await run(m.forgetVouchers(taken));
+            return taken;
+        },
         /** What private use cost: see `spending()` below. */
         spending: () => m.spending(),
         stop: () => clearInterval(timer),

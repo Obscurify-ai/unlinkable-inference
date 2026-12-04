@@ -64,7 +64,9 @@ pub struct Policy {
     /// What a session starts with: little, so a small balance spreads over many conversations
     /// (a session that runs out is topped up, more each time).
     pub funding_cents: i64,
-    /// Top the wallet up when it holds less than this...
+    /// Top the wallet up when it holds less than this... 0: keep nothing ahead, and take
+    /// `refill_cents` only when a conversation needs money (with `fund_now`, the account's request
+    /// then comes right before the conversation's: for apps whose users give that privacy up).
     pub keep_cents: i64,
     /// ...by this much: one of `WITHDRAW_SIZES` (fixed, so withdrawals look alike). An account
     /// holding less gives what it has, down to `min_cents`.
@@ -199,6 +201,9 @@ pub struct Manager {
     /// When the account is asked next (Unix seconds)
     next_contact: u64,
     /// A conversation is waiting for what only the account can give
+    /// A conversation needs money now (`fund_now`): the next contact takes some even when the
+    /// wallet holds `keep_cents` (or `keep_cents` is 0: the wallet keeps nothing ahead).
+    need_money: bool,
     waiting: bool,
     /// After the contact a waiting conversation needed, it waits this long more (Unix seconds),
     /// so the wallet's top-up and the session's are not seconds apart either
@@ -257,6 +262,7 @@ impl Manager {
             account_empty: st.account_empty,
             next_contact: st.next_contact,
             waiting: st.waiting,
+            need_money: false,
             release_at: st.release_at,
             wanted: Default::default(),
             account_note: st.account_note.clone(),
@@ -402,6 +408,7 @@ impl Manager {
         }
         self.account_empty = false;
         self.offered = None;
+        self.need_money = true;
         self.contact().await;
         true
     }
@@ -626,10 +633,12 @@ impl Manager {
             return;
         };
         let low = |m: &Self| m.wallet.balance_cents(Family::Paid) < m.policy.keep_cents;
+        // A conversation waits for money: some is taken even when the wallet keeps nothing ahead.
+        let mut need = std::mem::take(&mut self.need_money) || self.waiting;
         // The wallet is the account's, not this device's: what another device withdrew, or got
         // back as change from a session it closed, is found from the shared seed first. Nothing
         // here names a chat: the lookups are the account's own records and anonymous lists.
-        if low(self) {
+        if low(self) || need {
             let _ = self.client.restore(&mut self.wallet, Some(&key)).await;
             self.restore_previous(Some(&key)).await;
         }
@@ -638,8 +647,9 @@ impl Manager {
         // conversation rarely finds it short. It holds less than after one $5 move ($2-3, not
         // $5-7), so a busy one asks the account a little more often.
         let mut withdrawals = 0;
-        while low(self) && withdrawals < MAX_WITHDRAWALS_PER_CONTACT {
+        while (low(self) || need) && withdrawals < MAX_WITHDRAWALS_PER_CONTACT {
             withdrawals += 1;
+            need = false;
             let min = self.policy.min_cents.min(self.policy.refill_cents);
             match self.client.withdraw_up_to_left(&mut self.wallet, &key, self.policy.refill_cents, min).await {
                 Ok((got, left)) => {
