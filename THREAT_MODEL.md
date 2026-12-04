@@ -77,7 +77,9 @@ use Tor or a VPN, or at least withdraw from a different network.
   always spent with the next session, so dust in an opening says only "this
   client had a session before".
 - **Automatic top-ups**. With the account key, the proxy and apps keep the wallet and passes
-  stocked in the background (at least $2; apps take $1 at a time, the proxy $5), at the moments described under Timing.
+  stocked in the background (at least $2; apps take $1 at a time, the proxy $5; an app may keep
+  nothing ahead, `keep_cents` 0, for people who give this up: each top-up then comes seconds
+  before the conversation that needed it, which ties the two together by time), at the moments described under Timing.
   A pass the wallet lacks for a label the account gets waits the same way; a label the account
   wasn't offered at the last contact is refused at once (a plan bought in the app is a moment of
   its own: the app says so and the account is asked then). Without Tor or a VPN the same address
