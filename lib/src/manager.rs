@@ -634,8 +634,9 @@ impl Manager {
             self.restore_previous(Some(&key)).await;
         }
         // `refill_cents` at a time until the wallet holds `keep_cents` again: small withdrawals
-        // (one fixed size, so they look alike), and a wallet as full as with one large one, so
-        // conversations don't run short, and ask the account, any more often.
+        // (one fixed size, so they look alike) that still leave the wallet at its floor, so a
+        // conversation rarely finds it short. It holds less than after one $5 move ($2-3, not
+        // $5-7), so a busy one asks the account a little more often.
         let mut withdrawals = 0;
         while low(self) && withdrawals < MAX_WITHDRAWALS_PER_CONTACT {
             withdrawals += 1;

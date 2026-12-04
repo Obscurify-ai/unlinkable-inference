@@ -70,7 +70,7 @@ struct ServeArgs {
     #[arg(long, default_value = "2")]
     keep: String,
     /// Top up by this many dollars (1, 5, 20, 50 or 100)
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = 5)]
     refill: u32,
 }
 
