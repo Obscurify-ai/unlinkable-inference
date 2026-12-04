@@ -3,13 +3,13 @@ resolver = "2"
 members = ["lib", "cli", "reference-server", "wasm"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.89"
 repository = "https://github.com/Obscurify-ai/unlinkable-inference"
 
 [workspace.dependencies]
-unlinkable-inference = { version = "0.4.0", path = "lib", default-features = false }
+unlinkable-inference = { version = "0.5.0", path = "lib", default-features = false }
 unlinkable-inference-reference-server = { path = "reference-server" }
 # Encrypted mode (TEE): attestation and receipt checks, the end-to-end codec, tools as text.
 obscurify-tee-verify = { path = "../obscurify-tee-verify" }

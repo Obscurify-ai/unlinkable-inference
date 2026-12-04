@@ -1604,6 +1604,7 @@ dependencies = [
  "aes-gcm",
  "dcap-qvl",
  "ed25519-dalek",
+ "futures-util",
  "getrandom 0.2.17",
  "hex",
  "hkdf",
@@ -2785,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "unlinkable-inference"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2818,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "unlinkable-inference-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2840,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "unlinkable-inference-reference-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2858,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "unlinkable-inference-wasm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures",
  "hex",
