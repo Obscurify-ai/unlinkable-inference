@@ -77,11 +77,15 @@ use Tor or a VPN, or at least withdraw from a different network.
   always spent with the next session, so dust in an opening says only "this
   client had a session before".
 - **Automatic top-ups**. With the account key, the proxy and apps keep the wallet and passes
-  stocked in the background (at least $2, $5 at a time), at the moments described under Timing.
+  stocked in the background (at least $2, $1 at a time), at the moments described under Timing.
   A pass the wallet lacks for a label the account gets waits the same way; a label the account
   wasn't offered at the last contact is refused at once (a plan bought in the app is a moment of
   its own: the app says so and the account is asked then). Without Tor or a VPN the same address
   makes both the account's requests and the sessions', which links them whatever the timing.
+- **Giving money back**. An app can hand the wallet's vouchers back to the account
+  (`Manager::redeemable`, `giveBack`). The server then learns how much the wallet held at that
+  moment, so, with the account's withdrawals, roughly what its private use cost in all; never
+  which sessions. It is the person's own step, from an account page, not tied to a chat.
 - **The web app**. Its scripts come from the server. The strong claim is the
   proxy and the Android app; the web gets published script hashes.
 - **One wallet per account**. Devices signed in with the same code share the wallet: a device

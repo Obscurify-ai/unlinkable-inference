@@ -1861,3 +1861,26 @@ async fn the_wallet_tops_up_a_dollar_at_a_time() {
     assert_eq!(m.wallet().balance_cents(Family::Paid), 100, "one dollar moved");
     assert_eq!(stack.backend.account_balance(&key), Some(400), "the rest stays on the account");
 }
+
+/// An app can give the wallet's money back to the account: the wallet lists it as voucher codes
+/// and drops only those the app says the server took; the list survives a restart until then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_wallet_hands_its_money_back_as_vouchers() {
+    use unlinkable_inference::manager::Manager;
+    let stack = start_stack().await;
+    let key = new_account(&stack.server, 500).await;
+    let seed = unlinkable_inference::seed::account_keys("2718 2818 2845 9045").unwrap().seed;
+    let mut m = Manager::connect(&stack.server, seed.clone(), None).await.unwrap();
+    m.api_key = Some(key);
+    m.start().await.unwrap();
+    let codes = m.redeemable();
+    let cents: i64 = codes.iter().map(|c| unlinkable_inference::voucher::Voucher::parse(c).unwrap().denomination_cents).sum();
+    assert_eq!(cents, m.wallet().balance_cents(Family::Paid), "every cent of the wallet is listed");
+
+    // The server took all but one: that one stays.
+    let (kept, taken) = codes.split_last().unwrap();
+    m.forget_vouchers(taken);
+    assert_eq!(m.redeemable(), vec![kept.clone()]);
+    let again = Manager::connect(&stack.server, seed, Some(&m.state())).await.unwrap();
+    assert_eq!(again.redeemable(), vec![kept.clone()], "and after a restart");
+}

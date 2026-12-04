@@ -101,6 +101,22 @@ impl Manager {
         })
     }
 
+    /// The wallet's money as voucher codes, for giving back to the account (`Manager::redeemable`);
+    /// `null` while a call runs.
+    pub fn redeemable(&self) -> JsValue {
+        let Some(m) = self.inner.try_lock() else { return JsValue::NULL };
+        m.redeemable().into_iter().map(JsValue::from).collect::<js_sys::Array>().into()
+    }
+
+    /// Drop vouchers the server has taken (codes from `redeemable`).
+    #[wasm_bindgen(js_name = forgetVouchers)]
+    pub fn forget_vouchers(&self, codes: Vec<String>) -> js_sys::Promise {
+        promise!(self, |m| {
+            m.forget_vouchers(&codes);
+            Ok(JsValue::TRUE)
+        })
+    }
+
     /// A reply in conversation `chat` said it cost `usd`.
     #[wasm_bindgen(js_name = noteCost)]
     pub fn note_cost(&self, chat: String, usd: f64) -> js_sys::Promise {

@@ -709,4 +709,23 @@ impl Manager {
     pub fn wallet(&self) -> &Wallet {
         &self.wallet
     }
+
+    /// The wallet's money as voucher codes (whole cents; not what open sessions hold, nor dust),
+    /// for an app that gives it back to the account (Obscurify: `POST /vouchers/redeem`). Nothing
+    /// leaves the wallet until [`Manager::forget_vouchers`]: a code the server took is spent
+    /// there, so a device or tab that still holds it drops it at its next spend or restore.
+    pub fn redeemable(&self) -> Vec<String> {
+        self.wallet
+            .vouchers()
+            .iter()
+            .filter(|h| h.family == Family::Paid && !h.voucher.dust)
+            .map(|h| h.voucher.encode())
+            .collect()
+    }
+
+    /// Drop vouchers the server has taken (see [`Manager::redeemable`]).
+    pub fn forget_vouchers(&mut self, codes: &[String]) {
+        self.wallet.forget(codes);
+        let _ = self.wallet.save();
+    }
 }

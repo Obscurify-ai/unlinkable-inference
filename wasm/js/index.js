@@ -220,6 +220,27 @@ export async function spending({ seed, server = location.origin, storage = local
     return m.spending();
 }
 
+/**
+ * Give the wallet's money back to the account. `redeem(codes)` sends the voucher codes to the
+ * server (Obscurify: `POST /vouchers/redeem`) and resolves to the codes it took (credited, or
+ * spent already); only those leave the wallet. Money in open sessions isn't moved: it comes back
+ * to the wallet when they close. A `connect` running in another tab that still holds a code drops
+ * it at its next spend (the server says it is spent). Resolves to the codes moved.
+ */
+export async function giveBack({ seed, redeem, server = location.origin, storage = localStorage, name = 'unlinkable-inference' }) {
+    await load();
+    const state = storage.getItem(name);
+    if (!state) return [];
+    const m = await Manager.connect(server, seed, state, null);
+    const codes = m.redeemable();
+    if (!codes.length) return [];
+    const taken = await redeem(codes);
+    if (!taken.length) return [];
+    await m.forgetVouchers(taken);
+    storage.setItem(name, m.state());
+    return taken;
+}
+
 /** Signing out: drop the saved wallet (it comes back from the number). */
 export function forget({ storage = localStorage, name = 'unlinkable-inference' } = {}) {
     storage.removeItem(name);
